@@ -1,0 +1,740 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Absalom</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    
+    html, body {
+      background: transparent;
+      min-height: 100vh;
+      overflow: hidden;
+      border-radius: 12px;
+    }
+    
+    body {
+      background: rgba(5, 13, 10, 0.95);
+      font-family: 'SF Mono', 'Fira Code', 'Consolas', monospace;
+      color: #a8c5b8;
+      border-radius: 12px;
+      border: 1px solid rgba(26, 107, 74, 0.3);
+    }
+    
+    /* Draggable title bar */
+    .drag-region {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 32px;
+      -webkit-app-region: drag;
+      z-index: 100;
+    }
+    
+    .window-controls {
+      position: fixed;
+      top: 8px;
+      left: 12px;
+      display: flex;
+      gap: 8px;
+      z-index: 101;
+      -webkit-app-region: no-drag;
+    }
+    
+    .window-btn {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      border: none;
+      cursor: pointer;
+      transition: opacity 0.2s;
+    }
+    
+    .window-btn:hover { opacity: 0.8; }
+    .window-btn.close { background: #ff5f57; }
+    .window-btn.minimize { background: #ffbd2e; }
+    .window-btn.zoom { background: #28ca42; }
+    
+    #main-canvas {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      border-radius: 12px;
+    }
+    
+    .overlay {
+      position: fixed;
+      bottom: 30px;
+      left: 0;
+      right: 0;
+      text-align: center;
+      z-index: 10;
+    }
+    
+    .name {
+      font-size: 1.2rem;
+      letter-spacing: 0.4em;
+      color: #2a5a45;
+      text-transform: uppercase;
+      text-shadow: 0 0 30px rgba(42, 90, 69, 0.5);
+    }
+    
+    .status {
+      margin-top: 6px;
+      font-size: 0.7rem;
+      color: #1a3d2e;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+    }
+    
+    .status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #1a6b4a;
+      animation: statusPulse 2s ease-in-out infinite;
+    }
+    
+    @keyframes statusPulse {
+      0%, 100% { opacity: 0.4; transform: scale(1); }
+      50% { opacity: 1; transform: scale(1.2); }
+    }
+    
+    .status.thinking .status-dot { background: #c9a227; animation-duration: 0.5s; }
+    .status.responding .status-dot { background: #1a6b4a; animation-duration: 0.3s; }
+    
+    .conn-indicator {
+      position: fixed;
+      top: 10px;
+      right: 12px;
+      font-size: 9px;
+      color: #333;
+      z-index: 101;
+    }
+  </style>
+</head>
+<body>
+  <div class="drag-region"></div>
+  
+  <div class="window-controls">
+    <button class="window-btn close" onclick="window.close()"></button>
+    <button class="window-btn minimize" onclick="minimizeWindow()"></button>
+    <button class="window-btn zoom" onclick="toggleZoom()"></button>
+  </div>
+  
+  <canvas id="main-canvas"></canvas>
+  
+  <div class="overlay">
+    <div class="name">Absalom</div>
+    <div class="status" id="status">
+      <span class="status-dot"></span>
+      <span id="status-text">present</span>
+    </div>
+  </div>
+  
+  <div class="conn-indicator" id="conn-indicator">○ connecting...</div>
+
+  <script>
+    // Window controls
+    function minimizeWindow() {
+      // Electron doesn't support this directly from renderer
+    }
+    function toggleZoom() {
+      // Could implement resize logic
+    }
+    
+    const canvas = document.getElementById('main-canvas');
+    const ctx = canvas.getContext('2d');
+    
+    function resize() {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+    }
+    resize();
+    window.addEventListener('resize', resize);
+    
+    const colors = {
+      bg: '#050d0a',
+      bgGradient: '#0a1a14',
+      emerald: '#1a6b4a',
+      emeraldDark: '#0d4d3d',
+      emeraldLight: '#2a8a5a',
+      emeraldDeep: '#0a3d2e',
+      gold: '#c9a227',
+      goldLight: '#d4af37',
+      goldDim: '#8a7020',
+      teal: '#0d6b6e',
+      text: '#a8c5b8'
+    };
+    
+    let state = {
+      mode: 'idle',
+      mouseX: window.innerWidth / 2,
+      mouseY: window.innerHeight / 2,
+      targetMouseX: window.innerWidth / 2,
+      targetMouseY: window.innerHeight / 2,
+      time: 0,
+      heartbeat: 0,
+      heartbeatSpeed: 0.02,
+      blink: { active: false, progress: 0 },
+      glance: { active: false, targetX: 0, targetY: 0, duration: 0 },
+      saccade: { x: 0, y: 0 },
+      pupilDilation: 1,
+      energy: 0,
+      energyFlow: 0,
+      targetEnergyFlow: 0,
+      auraIntensity: 0
+    };
+    
+    const ambientParticles = [];
+    const neurons = [];
+    
+    function initAmbientParticles() {
+      ambientParticles.length = 0;
+      for (let i = 0; i < 60; i++) {
+        ambientParticles.push({
+          x: Math.random() * canvas.width,
+          y: Math.random() * canvas.height,
+          vx: (Math.random() - 0.5) * 0.3,
+          vy: (Math.random() - 0.5) * 0.3,
+          size: 1 + Math.random() * 1.5,
+          alpha: 0.1 + Math.random() * 0.2,
+          phase: Math.random() * Math.PI * 2
+        });
+      }
+    }
+    
+    function initNeurons() {
+      neurons.length = 0;
+      const centerX = canvas.width / 2;
+      const centerY = canvas.height / 2 - 20;
+      
+      const rings = [
+        { count: 6, radius: 80, speed: 0.0003 },
+        { count: 10, radius: 110, speed: -0.0002 },
+        { count: 12, radius: 140, speed: 0.00015 }
+      ];
+      
+      rings.forEach((ring, ringIdx) => {
+        for (let i = 0; i < ring.count; i++) {
+          const baseAngle = (i / ring.count) * Math.PI * 2;
+          neurons.push({
+            ring: ringIdx,
+            angleOffset: baseAngle,
+            radius: ring.radius + (Math.random() - 0.5) * 15,
+            speed: ring.speed * (0.8 + Math.random() * 0.4),
+            x: 0, y: 0,
+            size: 1.5 + Math.random() * 1.5,
+            energy: 0,
+            targetEnergy: 0,
+            connections: [],
+            lastFire: 0
+          });
+        }
+      });
+      
+      neurons.forEach((n, i) => {
+        neurons.forEach((other, j) => {
+          if (i !== j && n.connections.length < 3) {
+            const ringDiff = Math.abs(n.ring - other.ring);
+            if (ringDiff <= 1 && Math.random() > 0.65) {
+              n.connections.push(j);
+            }
+          }
+        });
+      });
+    }
+    
+    document.addEventListener('mousemove', (e) => {
+      state.targetMouseX = e.clientX;
+      state.targetMouseY = e.clientY;
+    });
+    
+    function updateStatus() {
+      const statusEl = document.getElementById('status');
+      const textEl = document.getElementById('status-text');
+      statusEl.className = 'status ' + state.mode;
+      textEl.textContent = state.mode === 'idle' ? 'present' : state.mode;
+      
+      // Notify main process for tray icon update
+      if (window.absalom) {
+        window.absalom.onStateChange(state.mode);
+      }
+    }
+    
+    function updateModeEffects() {
+      switch (state.mode) {
+        case 'thinking':
+          state.targetEnergyFlow = -1;
+          cascadeNeuralFire(6, 'inward');
+          break;
+        case 'responding':
+          state.targetEnergyFlow = 1;
+          cascadeNeuralFire(4, 'outward');
+          break;
+        case 'listening':
+          state.targetEnergyFlow = 0.3;
+          break;
+        default:
+          state.targetEnergyFlow = 0;
+      }
+    }
+    
+    function cascadeNeuralFire(count, direction) {
+      const startRing = direction === 'inward' ? 2 : 0;
+      const candidates = neurons.filter(n => n.ring === startRing);
+      for (let i = 0; i < Math.min(count, candidates.length); i++) {
+        const idx = neurons.indexOf(candidates[Math.floor(Math.random() * candidates.length)]);
+        if (idx >= 0) {
+          neurons[idx].targetEnergy = 1;
+          neurons[idx].lastFire = state.time;
+        }
+      }
+    }
+    
+    setInterval(() => {
+      if (Math.random() > 0.7 && !state.blink.active) {
+        state.blink.active = true;
+        state.blink.progress = 0;
+      }
+      if (Math.random() > 0.85 && !state.glance.active) {
+        state.glance.active = true;
+        state.glance.targetX = (Math.random() - 0.5) * 40;
+        state.glance.targetY = (Math.random() - 0.5) * 20;
+        state.glance.duration = 0;
+      }
+    }, 1500);
+    
+    setInterval(() => {
+      if (state.mode === 'thinking') cascadeNeuralFire(2, 'inward');
+      else if (state.mode === 'responding') cascadeNeuralFire(2, 'outward');
+    }, 400);
+    
+    setInterval(() => {
+      state.saccade.x = (Math.random() - 0.5) * 3;
+      state.saccade.y = (Math.random() - 0.5) * 1.5;
+    }, 100);
+    
+    function draw() {
+      const W = canvas.width;
+      const H = canvas.height;
+      const centerX = W / 2;
+      const centerY = H / 2 - 20;
+      
+      state.time += 0.016;
+      state.heartbeat += state.heartbeatSpeed;
+      
+      const targetSpeed = { idle: 0.015, listening: 0.025, thinking: 0.04, responding: 0.035 }[state.mode];
+      state.heartbeatSpeed += (targetSpeed - state.heartbeatSpeed) * 0.01;
+      state.energyFlow += (state.targetEnergyFlow - state.energyFlow) * 0.02;
+      state.mouseX += (state.targetMouseX - state.mouseX) * 0.08;
+      state.mouseY += (state.targetMouseY - state.mouseY) * 0.08;
+      
+      const heartbeatPulse = Math.sin(state.heartbeat) * 0.5 + 0.5;
+      state.energy = heartbeatPulse;
+      
+      const targetAura = { idle: 0.3, listening: 0.5, thinking: 0.8, responding: 1.0 }[state.mode];
+      state.auraIntensity += (targetAura - state.auraIntensity) * 0.02;
+      
+      // Clear with rounded corners
+      ctx.clearRect(0, 0, W, H);
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(0, 0, W, H, 12);
+      ctx.clip();
+      
+      drawBackground(centerX, centerY, heartbeatPulse);
+      drawAmbientParticles(centerX, centerY);
+      drawAura(centerX, centerY, heartbeatPulse);
+      drawNeuralNetwork(centerX, centerY);
+      drawGeometry(centerX, centerY, heartbeatPulse);
+      drawEyes(centerX, centerY);
+      propagateNeuralEnergy();
+      
+      ctx.restore();
+      requestAnimationFrame(draw);
+    }
+    
+    function drawBackground(cx, cy, pulse) {
+      const breathe = Math.sin(state.time * 0.5) * 0.02;
+      const bgGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, canvas.height * 0.8);
+      bgGrad.addColorStop(0, `rgba(15, 35, 28, ${0.95 + breathe})`);
+      bgGrad.addColorStop(0.5, 'rgba(10, 26, 20, 0.98)');
+      bgGrad.addColorStop(1, 'rgba(5, 13, 10, 1)');
+      ctx.fillStyle = bgGrad;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+    
+    function drawAmbientParticles(cx, cy) {
+      const flowStrength = state.energyFlow * 0.4;
+      ambientParticles.forEach(p => {
+        const dx = cx - p.x;
+        const dy = cy - p.y;
+        const dist = Math.hypot(dx, dy);
+        const nx = dx / dist;
+        const ny = dy / dist;
+        p.vx += nx * flowStrength * 0.01;
+        p.vy += ny * flowStrength * 0.01;
+        p.vx *= 0.99;
+        p.vy *= 0.99;
+        p.x += p.vx;
+        p.y += p.vy;
+        if (p.x < 0) p.x = canvas.width;
+        if (p.x > canvas.width) p.x = 0;
+        if (p.y < 0) p.y = canvas.height;
+        if (p.y > canvas.height) p.y = 0;
+        const pulseAlpha = p.alpha * (0.5 + 0.5 * Math.sin(state.time * 2 + p.phase));
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(26, 107, 74, ${pulseAlpha})`;
+        ctx.fill();
+      });
+    }
+    
+    function drawAura(cx, cy, pulse) {
+      const breathe = Math.sin(state.time * 0.8) * 8;
+      const intensity = state.auraIntensity;
+      for (let i = 2; i >= 0; i--) {
+        const radius = 120 + i * 30 + breathe + pulse * 15;
+        const alpha = intensity * (0.04 - i * 0.01);
+        ctx.beginPath();
+        ctx.arc(cx, cy + Math.sin(state.time * 0.8) * 4, radius, 0, Math.PI * 2);
+        const auraGrad = ctx.createRadialGradient(cx, cy, radius * 0.5, cx, cy, radius);
+        auraGrad.addColorStop(0, `rgba(26, 107, 74, 0)`);
+        auraGrad.addColorStop(0.5, `rgba(26, 107, 74, ${alpha})`);
+        auraGrad.addColorStop(1, `rgba(26, 107, 74, 0)`);
+        ctx.fillStyle = auraGrad;
+        ctx.fill();
+      }
+      if (state.mode === 'thinking' || state.mode === 'responding') {
+        ctx.beginPath();
+        ctx.arc(cx, cy + breathe * 0.5, 110 + pulse * 10, 0, Math.PI * 2);
+        const goldAura = ctx.createRadialGradient(cx, cy, 70, cx, cy, 140);
+        goldAura.addColorStop(0, `rgba(201, 162, 39, 0)`);
+        goldAura.addColorStop(0.5, `rgba(201, 162, 39, ${intensity * 0.06})`);
+        goldAura.addColorStop(1, `rgba(201, 162, 39, 0)`);
+        ctx.fillStyle = goldAura;
+        ctx.fill();
+      }
+    }
+    
+    function drawNeuralNetwork(cx, cy) {
+      const breathe = Math.sin(state.time * 0.8) * 4;
+      neurons.forEach((n, i) => {
+        const angle = n.angleOffset + state.time * n.speed * 50;
+        n.x = cx + Math.cos(angle) * n.radius;
+        n.y = cy + Math.sin(angle) * n.radius * 0.6 + breathe;
+      });
+      ctx.lineWidth = 1;
+      neurons.forEach((n) => {
+        n.connections.forEach(j => {
+          const other = neurons[j];
+          if (!other) return;
+          const energy = Math.max(n.energy, other.energy);
+          const alpha = 0.04 + energy * 0.35;
+          ctx.beginPath();
+          ctx.moveTo(n.x, n.y);
+          ctx.lineTo(other.x, other.y);
+          ctx.strokeStyle = energy > 0.3 ? `rgba(201, 162, 39, ${alpha})` : `rgba(26, 107, 74, ${alpha * 0.3})`;
+          ctx.lineWidth = energy > 0.3 ? 1 + energy * 1.5 : 1;
+          ctx.stroke();
+        });
+      });
+      neurons.forEach((n) => {
+        const size = n.size + n.energy * 3;
+        if (n.energy > 0.2) {
+          ctx.beginPath();
+          ctx.arc(n.x, n.y, size + 8, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(201, 162, 39, ${n.energy * 0.25})`;
+          ctx.fill();
+        }
+        ctx.beginPath();
+        ctx.arc(n.x, n.y, size, 0, Math.PI * 2);
+        ctx.fillStyle = n.energy > 0.3 ? colors.gold : colors.emeraldDark;
+        ctx.fill();
+      });
+    }
+    
+    function propagateNeuralEnergy() {
+      neurons.forEach(n => {
+        n.energy += (n.targetEnergy - n.energy) * 0.1;
+        n.targetEnergy *= 0.95;
+      });
+      neurons.forEach((n) => {
+        if (n.energy > 0.5 && state.time - n.lastFire > 0.1) {
+          n.connections.forEach(j => {
+            const other = neurons[j];
+            if (other && other.energy < 0.3) {
+              const shouldPropagate = 
+                (state.energyFlow < 0 && other.ring < n.ring) ||
+                (state.energyFlow > 0 && other.ring > n.ring) ||
+                (Math.abs(state.energyFlow) < 0.3);
+              if (shouldPropagate && Math.random() > 0.5) {
+                other.targetEnergy = Math.min(1, other.targetEnergy + 0.5);
+                other.lastFire = state.time;
+              }
+            }
+          });
+        }
+      });
+    }
+    
+    function drawGeometry(cx, cy, pulse) {
+      const breathe = Math.sin(state.time * 0.8) * 4;
+      ctx.save();
+      ctx.translate(cx, cy + breathe);
+      
+      ctx.beginPath();
+      ctx.arc(0, 0, 100 + pulse * 8, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(26, 107, 74, ${0.15 + pulse * 0.15})`;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      
+      ctx.beginPath();
+      for (let i = 0; i < 6; i++) {
+        const angle = (i * Math.PI / 3) - Math.PI / 2;
+        const wobble = Math.sin(state.time * 2 + i) * 1.5;
+        const radius = 70 + wobble + pulse * 4;
+        const x = Math.cos(angle) * radius;
+        const y = Math.sin(angle) * radius;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.closePath();
+      ctx.strokeStyle = colors.emerald;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      
+      for (let i = 0; i < 6; i++) {
+        const angle = (i * Math.PI / 3) - Math.PI / 2;
+        const radius = 70 + pulse * 4;
+        ctx.beginPath();
+        ctx.arc(Math.cos(angle) * radius, Math.sin(angle) * radius, 3 + pulse * 1.5, 0, Math.PI * 2);
+        ctx.fillStyle = colors.gold;
+        ctx.fill();
+      }
+      
+      ctx.rotate(state.time * 0.1);
+      ctx.beginPath();
+      for (let i = 0; i < 6; i++) {
+        const angle = (i * Math.PI / 3);
+        ctx.moveTo(0, 0);
+        ctx.lineTo(Math.cos(angle) * 45, Math.sin(angle) * 45);
+      }
+      ctx.strokeStyle = `rgba(26, 107, 74, 0.25)`;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.restore();
+    }
+    
+    function drawEyes(cx, cy) {
+      const breathe = Math.sin(state.time * 0.8) * 4;
+      let eyeTargetX = state.mouseX;
+      let eyeTargetY = state.mouseY;
+      
+      if (state.glance.active) {
+        state.glance.duration += 0.02;
+        if (state.glance.duration > 1) state.glance.active = false;
+        else {
+          const glanceStrength = Math.sin(state.glance.duration * Math.PI);
+          eyeTargetX = cx + state.glance.targetX * glanceStrength * 15;
+          eyeTargetY = cy + state.glance.targetY * glanceStrength * 15;
+        }
+      }
+      
+      const eyeOffsetX = (eyeTargetX - cx) / window.innerWidth * 15 + state.saccade.x;
+      const eyeOffsetY = (eyeTargetY - cy) / window.innerHeight * 10 + state.saccade.y;
+      
+      if (state.blink.active) {
+        state.blink.progress += 0.12;
+        if (state.blink.progress >= 1) { state.blink.active = false; state.blink.progress = 0; }
+      }
+      const blinkAmount = state.blink.active ? Math.sin(state.blink.progress * Math.PI) : 0;
+      
+      const targetDilation = { idle: 1, listening: 1.1, thinking: 1.35, responding: 1.2 }[state.mode];
+      state.pupilDilation += (targetDilation - state.pupilDilation) * 0.05;
+      
+      const eyeY = cy - 15 + breathe;
+      const eyeSpacing = 35;
+      
+      [-1, 1].forEach(side => {
+        const eyeX = cx + side * eyeSpacing;
+        const eyeHeight = 22 * (1 - blinkAmount * 0.95);
+        
+        ctx.beginPath();
+        const glowGrad = ctx.createRadialGradient(eyeX, eyeY, 0, eyeX, eyeY, 30);
+        glowGrad.addColorStop(0, `rgba(26, 107, 74, ${0.15 + state.energy * 0.15})`);
+        glowGrad.addColorStop(1, 'rgba(26, 107, 74, 0)');
+        ctx.arc(eyeX, eyeY, 30, 0, Math.PI * 2);
+        ctx.fillStyle = glowGrad;
+        ctx.fill();
+        
+        ctx.beginPath();
+        ctx.moveTo(eyeX, eyeY - eyeHeight);
+        ctx.lineTo(eyeX + 22, eyeY);
+        ctx.lineTo(eyeX, eyeY + eyeHeight);
+        ctx.lineTo(eyeX - 22, eyeY);
+        ctx.closePath();
+        ctx.fillStyle = '#08120e';
+        ctx.fill();
+        ctx.strokeStyle = colors.emeraldDark;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        
+        if (blinkAmount < 0.8) {
+          const irisX = eyeX + eyeOffsetX * 0.35;
+          const irisY = eyeY + eyeOffsetY * 0.25;
+          const irisSize = 11 * state.pupilDilation;
+          
+          ctx.beginPath();
+          const irisGrad = ctx.createRadialGradient(irisX, irisY, 0, irisX, irisY, irisSize + 4);
+          irisGrad.addColorStop(0, colors.emerald);
+          irisGrad.addColorStop(0.7, colors.emeraldDark);
+          irisGrad.addColorStop(1, 'rgba(13, 77, 61, 0)');
+          ctx.arc(irisX, irisY, irisSize + 4, 0, Math.PI * 2);
+          ctx.fillStyle = irisGrad;
+          ctx.fill();
+          
+          ctx.beginPath();
+          ctx.arc(irisX, irisY, irisSize, 0, Math.PI * 2);
+          ctx.fillStyle = colors.emeraldDark;
+          ctx.fill();
+          
+          const pupilSize = 5 * state.pupilDilation;
+          ctx.beginPath();
+          ctx.arc(irisX + eyeOffsetX * 0.08, irisY + eyeOffsetY * 0.08, pupilSize, 0, Math.PI * 2);
+          ctx.fillStyle = '#030806';
+          ctx.fill();
+          
+          ctx.beginPath();
+          ctx.arc(irisX, irisY, irisSize - 2, 0, Math.PI * 2);
+          ctx.strokeStyle = `rgba(201, 162, 39, ${0.25 + state.energy * 0.25})`;
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          
+          ctx.beginPath();
+          ctx.arc(irisX - 3, irisY - 3, 2.5, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(168, 197, 184, ${0.35 + state.energy * 0.15})`;
+          ctx.fill();
+        }
+      });
+    }
+    
+    // Initialize
+    initAmbientParticles();
+    initNeurons();
+    draw();
+    
+    window.addEventListener('resize', () => {
+      initAmbientParticles();
+      neurons.length = 0;
+      setTimeout(initNeurons, 100);
+    });
+    
+    // ============================================
+    // WebSocket Connection
+    // ============================================
+    
+    let WS_URL = null;
+    let ws = null;
+    let wsRetryTimeout = null;
+    let wsConnected = false;
+    let retryDelay = 1000;
+    
+    // Get config from main process
+    if (window.absalom) {
+      window.absalom.onConfig((config) => {
+        if (config.wsUrl) {
+          WS_URL = config.wsUrl;
+          connectWebSocket();
+        } else {
+          fetchWsUrl();
+        }
+      });
+    } else {
+      // Fallback for testing outside Electron
+      fetchWsUrl();
+    }
+    
+    async function fetchWsUrl() {
+      try {
+        const resp = await fetch('https://aet-mc.github.io/absalom-face/ws-url.txt?t=' + Date.now());
+        if (resp.ok) {
+          const url = (await resp.text()).trim();
+          if (url && url.startsWith('wss://')) {
+            WS_URL = url;
+            if (window.absalom) window.absalom.setWsUrl(url);
+            connectWebSocket();
+            return;
+          }
+        }
+      } catch (e) {}
+      setTimeout(fetchWsUrl, 5000);
+    }
+    
+    function connectWebSocket() {
+      if (!WS_URL) return;
+      
+      try {
+        ws = new WebSocket(WS_URL);
+        
+        ws.onopen = () => {
+          wsConnected = true;
+          retryDelay = 1000;
+          updateConnIndicator();
+        };
+        
+        ws.onmessage = (event) => {
+          try {
+            const data = JSON.parse(event.data);
+            if (data.type === 'state' && data.mode) {
+              state.mode = data.mode;
+              updateStatus();
+              updateModeEffects();
+            }
+          } catch (e) {}
+        };
+        
+        ws.onclose = () => {
+          wsConnected = false;
+          updateConnIndicator();
+          clearTimeout(wsRetryTimeout);
+          wsRetryTimeout = setTimeout(connectWebSocket, retryDelay);
+          retryDelay = Math.min(retryDelay * 1.5, 30000);
+        };
+        
+        ws.onerror = () => {};
+      } catch (e) {
+        setTimeout(connectWebSocket, retryDelay);
+      }
+    }
+    
+    function updateConnIndicator() {
+      const ind = document.getElementById('conn-indicator');
+      if (wsConnected) {
+        ind.textContent = '● live';
+        ind.style.color = '#1a6b4a';
+      } else {
+        ind.textContent = '○ reconnecting...';
+        ind.style.color = '#4a2020';
+      }
+    }
+    
+    // Demo: click to cycle states
+    document.addEventListener('click', (e) => {
+      if (e.target.classList.contains('window-btn')) return;
+      const modes = ['idle', 'listening', 'thinking', 'responding'];
+      const currentIndex = modes.indexOf(state.mode);
+      state.mode = modes[(currentIndex + 1) % modes.length];
+      updateStatus();
+      updateModeEffects();
+    });
+  </script>
+</body>
+</html>
